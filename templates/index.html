@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Mirror — Dhruv</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+<div class="bg-grid"></div>
+<div class="bg-vignette"></div>
+<div class="scanline"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="b-mark">◣</span>
+    <span class="b-text">SMART<span class="b-slash">/</span>MIRROR</span>
+    <span class="b-meta" id="b-meta">awaiting scan</span>
+  </div>
+  <div class="meta">
+    <div class="meta-row"><span class="meta-label">DATE</span><span class="meta-val" id="date">—</span></div>
+    <div class="meta-row"><span class="meta-label">TIME</span><span class="meta-val cyan" id="clock">--:--:--</span></div>
+  </div>
+</header>
+
+<main class="stage">
+
+  <!-- ============ CAMERA / SCAN AREA ============ -->
+  <section class="mirror">
+    <div class="mirror-frame">
+      <video id="cam" autoplay playsinline muted></video>
+      <canvas id="canvas" style="display:none"></canvas>
+
+      <!-- Face guide overlay -->
+      <div class="face-guide"></div>
+
+      <!-- Capture overlay (countdown / prompts) -->
+      <div class="capture-overlay" id="capture-overlay">
+        <div class="capture-step" id="capture-step">LOOK STRAIGHT</div>
+        <div class="capture-count" id="capture-count">3</div>
+        <div class="capture-progress">
+          <span class="dot" id="dot-1"></span>
+          <span class="dot" id="dot-2"></span>
+          <span class="dot" id="dot-3"></span>
+        </div>
+      </div>
+
+      <!-- Status indicator -->
+      <div class="cam-status" id="cam-status">CAMERA READY</div>
+    </div>
+
+    <button class="scan-btn" id="scan-btn">
+      <span class="scan-btn-glyph">◉</span>
+      <span class="scan-btn-text">SCAN MY FACE</span>
+    </button>
+
+    <div class="scan-hint" id="scan-hint">click to capture 3 angles · analyze · compare to baseline</div>
+  </section>
+
+  <!-- ============ RESULTS PANEL ============ -->
+  <section class="results" id="results">
+
+    <!-- Compare row: current vs. previous -->
+    <div class="compare-row">
+      <div class="compare-card">
+        <div class="compare-label">
+          <span class="cl-tag">TODAY</span>
+          <span class="cl-time" id="cmp-now-time">—</span>
+        </div>
+        <div class="compare-img" id="cmp-now-img"></div>
+      </div>
+
+      <div class="compare-vs">↔</div>
+
+      <div class="compare-card" id="cmp-prev-wrap">
+        <div class="compare-label">
+          <span class="cl-tag amber">BASELINE</span>
+          <span class="cl-time" id="cmp-prev-time">—</span>
+        </div>
+        <div class="compare-img" id="cmp-prev-img"></div>
+      </div>
+    </div>
+
+    <!-- Three content columns -->
+    <div class="results-grid">
+
+      <section class="panel">
+        <header><span class="p-title">◆ OBSERVATIONS</span></header>
+        <div class="panel-body" id="obs-list">—</div>
+      </section>
+
+      <section class="panel">
+        <header><span class="p-title">◆ VS BASELINE</span><span class="p-hint" id="baseline-info">—</span></header>
+        <div class="panel-body" id="cmp-list">—</div>
+      </section>
+
+      <section class="panel">
+        <header><span class="p-title">◆ SUGGESTIONS</span></header>
+        <div class="panel-body" id="sug-list">—</div>
+      </section>
+
+      <section class="panel">
+        <header><span class="p-title">◆ FACE METRICS</span></header>
+        <div class="panel-body metrics-grid" id="metrics-list">—</div>
+      </section>
+
+      <section class="panel panel-wide">
+        <header><span class="p-title">◆ OUTFIT</span></header>
+        <div class="panel-body" id="outfit-body">—</div>
+      </section>
+
+    </div>
+
+    <div class="results-footer">
+      <span class="disclaimer">
+        Observation tool — not medical advice. Most metrics are lighting-sensitive; trust the deltas against your own baseline, not absolute values.
+      </span>
+      <button class="close-btn" id="close-results">CLOSE</button>
+    </div>
+  </section>
+
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---- Clock ----
+const updateClock = () => {
+  const d = new Date();
+  $('clock').textContent = d.toLocaleTimeString('en-GB', {hour12: false});
+  $('date').textContent = d.toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'}).toUpperCase();
+};
+setInterval(updateClock, 1000);
+updateClock();
+
+// ---- Camera ----
+async function initCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+      audio: false,
+    });
+    $('cam').srcObject = stream;
+    $('cam-status').textContent = 'CAMERA READY';
+  } catch (e) {
+    $('cam-status').textContent = 'CAMERA BLOCKED';
+    $('cam-status').classList.add('error');
+    console.error(e);
+  }
+}
+initCamera();
+
+// ---- Capture flow ----
+function captureFrame() {
+  const video = $('cam');
+  const canvas = $('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  const ctx = canvas.getContext('2d');
+  // Mirror the captured image to match what user sees on screen
+  ctx.translate(canvas.width, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, 0, 0);
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+async function countdown(seconds, stepLabel, dotId) {
+  $('capture-step').textContent = stepLabel;
+  $('capture-overlay').classList.add('show');
+  document.querySelectorAll('.dot').forEach(d => d.classList.remove('active'));
+  $(dotId).classList.add('active');
+  for (let n = seconds; n > 0; n--) {
+    $('capture-count').textContent = String(n);
+    $('capture-count').classList.remove('pop');
+    void $('capture-count').offsetWidth;
+    $('capture-count').classList.add('pop');
+    await sleep(900);
+  }
+  $('capture-count').textContent = '◉';
+  await sleep(150);
+}
+
+async function performScan() {
+  if (!$('cam').srcObject) {
+    alert('Camera not ready. Please allow camera access and reload.');
+    return;
+  }
+
+  $('scan-btn').disabled = true;
+  $('results').classList.remove('show');
+
+  await countdown(3, 'LOOK STRAIGHT', 'dot-1');
+  const front = captureFrame();
+  flashCamera();
+
+  await countdown(3, 'TURN HEAD LEFT', 'dot-2');
+  const left = captureFrame();
+  flashCamera();
+
+  await countdown(3, 'TURN HEAD RIGHT', 'dot-3');
+  const right = captureFrame();
+  flashCamera();
+
+  $('capture-step').textContent = 'ANALYZING';
+  $('capture-count').textContent = '◌';
+  $('capture-count').classList.add('spin');
+
+  try {
+    const r = await fetch('/api/scan', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({front, left, right}),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'scan failed');
+    renderResults(data);
+  } catch (e) {
+    alert('Scan failed: ' + e.message);
+    console.error(e);
+  } finally {
+    $('capture-overlay').classList.remove('show');
+    $('capture-count').classList.remove('spin');
+    $('scan-btn').disabled = false;
+  }
+}
+
+function flashCamera() {
+  const frame = document.querySelector('.mirror-frame');
+  frame.classList.remove('flash');
+  void frame.offsetWidth;
+  frame.classList.add('flash');
+}
+
+// ---- Render results ----
+function renderResults(data) {
+  // Compare images
+  $('cmp-now-img').style.backgroundImage = `url('${data.current_image_url}')`;
+  $('cmp-now-time').textContent = formatTimestamp(data.timestamp) + ' · ' + data.time_label;
+
+  if (data.previous) {
+    $('cmp-prev-wrap').classList.remove('hidden');
+    $('cmp-prev-img').style.backgroundImage = `url('${data.previous.image_url}')`;
+    $('cmp-prev-time').textContent = formatTimestamp(data.previous.timestamp);
+    const dh = data.previous.delta_hours;
+    if (dh != null) {
+      $('baseline-info').textContent = formatHoursAgo(dh);
+    }
+  } else {
+    $('cmp-prev-wrap').classList.add('hidden');
+    $('baseline-info').textContent = 'first scan';
+  }
+
+  // Observations
+  $('obs-list').innerHTML = (data.observations || []).map(o =>
+    `<div class="ob-item">
+       <span class="ob-area">${esc(o.area)}</span>
+       <span class="ob-note">${esc(o.note)}</span>
+     </div>`
+  ).join('') || '<div class="empty">—</div>';
+
+  // Comparisons
+  $('cmp-list').innerHTML = (data.comparisons || []).map(c => {
+    const dir = c.direction;
+    const arrow = dir === 'better' ? '▲' : dir === 'worse' ? '▼' : dir === 'info' ? 'ⓘ' : '↔';
+    return `<div class="cmp-item dir-${esc(dir)}">
+              <span class="cmp-arrow">${arrow}</span>
+              <div>
+                <div class="cmp-metric">${esc(c.metric)}</div>
+                <div class="cmp-detail">${esc(c.detail)}</div>
+              </div>
+            </div>`;
+  }).join('') || '<div class="empty">—</div>';
+
+  // Suggestions
+  $('sug-list').innerHTML = (data.suggestions || []).map(s =>
+    `<div class="sug-item">▸ ${esc(s)}</div>`
+  ).join('') || '<div class="empty">—</div>';
+
+  // Metrics
+  const m = data.metrics || {};
+  const rows = [
+    ['Under-eye ratio', m.under_eye_ratio?.toFixed(1) + '%'],
+    ['Eye openness (EAR)', m.eye_aspect_ratio?.toFixed(3)],
+    ['Facial tilt', m.facial_tilt_deg?.toFixed(1) + '°'],
+    ['Smile ratio', m.smile_ratio?.toFixed(2)],
+    ['Symmetry', m.facial_symmetry?.toFixed(2)],
+    ['Skin brightness', m.skin_brightness?.toFixed(1) + '%'],
+    ['Skin redness (LAB a*)', m.skin_lab_a?.toFixed(1)],
+    ['Skin yellow (LAB b*)', m.skin_lab_b?.toFixed(1)],
+  ];
+  $('metrics-list').innerHTML = rows.map(([k, v]) =>
+    `<div class="met-row"><span class="met-k">${esc(k)}</span><span class="met-v">${esc(v ?? '—')}</span></div>`
+  ).join('');
+
+  // Outfit
+  const o = m.outfit;
+  if (o) {
+    const swatches = (o.dominant_colors || []).slice(0, 4).map(c =>
+      `<div class="swatch">
+         <div class="sw-color" style="background:${esc(c.hex)}"></div>
+         <div class="sw-hex">${esc(c.hex)}</div>
+         <div class="sw-pct">${(c.proportion * 100).toFixed(0)}%</div>
+       </div>`
+    ).join('');
+    $('outfit-body').innerHTML = `
+      <div class="outfit-row">
+        <div class="outfit-info">
+          <div class="outfit-line"><span class="o-k">Harmony</span><span class="o-v amber">${esc(o.harmony?.label || '—')}</span></div>
+          <div class="outfit-line"><span class="o-k">Brightness</span><span class="o-v">${o.brightness?.toFixed(0)}%</span></div>
+          <div class="outfit-line"><span class="o-k">Saturation</span><span class="o-v">${o.saturation?.toFixed(0)}%</span></div>
+          <div class="outfit-line"><span class="o-k">Hue spread</span><span class="o-v">${o.harmony?.hue_diff_deg?.toFixed(0)}°</span></div>
+        </div>
+        <div class="outfit-swatches">${swatches}</div>
+      </div>`;
+  } else {
+    $('outfit-body').innerHTML = '<div class="empty">torso region not detected</div>';
+  }
+
+  $('b-meta').textContent = 'scan complete · ' + formatTimestamp(data.timestamp);
+  $('results').classList.add('show');
+  $('results').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+function formatTimestamp(iso) {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString('en-GB', {hour12: false, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'});
+  } catch (e) { return iso; }
+}
+
+function formatHoursAgo(h) {
+  if (h < 36) return `${h.toFixed(1)}h ago`;
+  return `${(h / 24).toFixed(1)} days ago`;
+}
+
+// ---- Wire up ----
+$('scan-btn').addEventListener('click', performScan);
+$('close-results').addEventListener('click', () => {
+  $('results').classList.remove('show');
+  document.querySelector('.mirror').scrollIntoView({behavior: 'smooth', block: 'start'});
+});
+</script>
+</body>
+</html>
